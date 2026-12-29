@@ -91,3 +91,9 @@ jobs:
             while read -r id; do
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
             done
+          # xóa các lượt chạy cũ đã kết thúc (cả lượt lỗi, lượt bị hủy), giữ lượt này
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" || echo "Bỏ qua lượt $id"
+            done
