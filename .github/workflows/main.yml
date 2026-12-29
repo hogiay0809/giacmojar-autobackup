@@ -30,7 +30,24 @@ jobs:
           git fetch --depth 1 origin 4c6da8438d9226973820b3de902f35efc225d952
           git checkout FETCH_HEAD
           git submodule update --init --depth 1
-          python3 ../apply.py .
+          cd "$GITHUB_WORKSPACE"
+          # apply.py thường ở gốc repo; nếu không thì tìm trong thư mục con hoặc trong file zip
+          SRC=$(find . -name apply.py -not -path './jl/*' | head -n1)
+          if [ -z "$SRC" ]; then
+            ZIP=$(find . -name 'GiacMoJAR-android*.zip' -not -path './jl/*' | head -n1)
+            if [ -n "$ZIP" ]; then
+              unzip -q -o "$ZIP" -d "$RUNNER_TEMP/gmj"
+              SRC=$(find "$RUNNER_TEMP/gmj" -name apply.py | head -n1)
+            fi
+          fi
+          DIR=$(dirname "${SRC:-./apply.py}")
+          if [ -z "$SRC" ] || [ ! -f "$DIR/overlay/gmj.keystore" ] || [ ! -f "$DIR/overlay/app/src/main/java/vn/giacmojar/StoreActivity.java" ]; then
+            echo "::error::Repo thiếu apply.py hoặc thư mục overlay/. Các file đang có trong repo:"
+            git ls-files
+            exit 1
+          fi
+          echo "Dùng mã ghép tại: $DIR"
+          python3 "$SRC" jl
       - name: Cài NDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" > /dev/null
       - name: Build
