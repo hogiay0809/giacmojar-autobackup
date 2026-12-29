@@ -12,6 +12,10 @@ permissions:
 concurrency:
   group: apk
   cancel-in-progress: true
+env:
+  # nơi đăng APK: biến APK_REPO nếu có, không thì chính repo này
+  GMJ_UPDATE_REPO: ${{ vars.APK_REPO || github.repository }}
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -61,26 +65,27 @@ jobs:
 
       - name: Đăng bản mới lên Releases
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.APK_TOKEN || github.token }}
           TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
         run: |
           gh release create "$TAG" jl/app/build/outputs/apk/open/debug/*.apk \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --repo "$GMJ_UPDATE_REPO" \
             --title "Giấc Mơ JAR bản build ${{ github.run_number }}" --notes "Commit $GITHUB_SHA" --latest
 
       # chỉ chạy khi các bước trên thành công, nên build lỗi thì bản cũ vẫn còn
       - name: Xóa bản cũ
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.APK_TOKEN || github.token }}
           TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
         run: |
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' |
+          gh release list --repo "$GMJ_UPDATE_REPO" --limit 100 --json tagName --jq '.[].tagName' |
             while read -r old; do
               case "$old" in
                 "$TAG") ;;
-                apk-*) gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag ;;
+                apk-*) gh release delete "$old" --repo "$GMJ_UPDATE_REPO" --yes --cleanup-tag ;;
               esac
             done
+          export GH_TOKEN="${{ github.token }}"   # artifact nằm ở repo này
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
             --jq ".artifacts[] | select(.name == \"GiacMoJAR-apk\" and .workflow_run.id != $GITHUB_RUN_ID) | .id" |
             while read -r id; do
