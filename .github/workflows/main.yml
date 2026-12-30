@@ -26,7 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Lấy mã J2ME-Loader (ghim đúng một bản) và ghép phần Giấc Mơ JAR
+      - name: Lấy mã J2ME-Loader (ghim đúng một bản) và ghép phần G Store
         run: |
           git init jl
           cd jl
@@ -37,7 +37,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           # gom mọi bản mã có trong repo (đã giải nén hoặc còn là zip), dùng bản có VERSION cao nhất
           mkdir -p "$RUNNER_TEMP/gmj"
-          find . -name 'GiacMoJAR-android*.zip' -not -path './jl/*' | while read -r z; do
+          find . \( -name 'GiacMoJAR-android*.zip' -o -name 'GStore-android*.zip' \) -not -path './jl/*' | while read -r z; do
             unzip -q -o "$z" -d "$RUNNER_TEMP/gmj/$(basename "$z" .zip)"
           done
           SRC=$(find . "$RUNNER_TEMP/gmj" -name apply.py -not -path './jl/*' | while read -r f; do
@@ -59,7 +59,7 @@ jobs:
         run: chmod +x gradlew && ./gradlew :app:assembleOpenDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: GiacMoJAR-apk
+          name: GStore-apk
           path: jl/app/build/outputs/apk/open/debug/*.apk
           if-no-files-found: error
 
@@ -69,10 +69,10 @@ jobs:
           TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
         run: |
           VER=$(cat jl/gmj_version.txt)
-          cp jl/app/build/outputs/apk/open/debug/*.apk "GiacMoJAR-$VER.apk"
-          gh release create "$TAG" "GiacMoJAR-$VER.apk" \
+          cp jl/app/build/outputs/apk/open/debug/*.apk "GStore-$VER.apk"
+          gh release create "$TAG" "GStore-$VER.apk" \
             --repo "$GMJ_UPDATE_REPO" \
-            --title "Giấc Mơ JAR $VER" --notes "Commit $GITHUB_SHA" --latest
+            --title "G Store $VER" --notes "Commit $GITHUB_SHA" --latest
 
       # chỉ chạy khi các bước trên thành công, nên build lỗi thì bản cũ vẫn còn
       - name: Xóa bản cũ
@@ -89,7 +89,7 @@ jobs:
             done
           export GH_TOKEN="${{ github.token }}"   # artifact nằm ở repo này
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
-            --jq ".artifacts[] | select(.name == \"GiacMoJAR-apk\" and .workflow_run.id != $GITHUB_RUN_ID) | .id" |
+            --jq ".artifacts[] | select((.name == \"GiacMoJAR-apk\" or .name == \"GStore-apk\") and .workflow_run.id != $GITHUB_RUN_ID) | .id" |
             while read -r id; do
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
             done
@@ -103,8 +103,10 @@ jobs:
       # chỉ giữ file zip có số cao nhất trong repo, các zip cũ hơn thì xóa
       - name: Xóa zip mã nguồn cũ
         run: |
-          KEEP=$(git ls-files 'GiacMoJAR-android-v*.zip' | sort -V | tail -n1)
-          git ls-files 'GiacMoJAR-android-v*.zip' | while read -r z; do
+          # so theo số phiên bản, không theo tên đầu file (GiacMoJAR- hay GStore-)
+          list() { git ls-files 'GiacMoJAR-android-v*.zip' 'GStore-android-v*.zip'; }
+          KEEP=$(list | sed 's/.*-android-v\([0-9_.]*\)\.zip$/\1 &/' | sort -V | tail -n1 | cut -d' ' -f2-)
+          list | while read -r z; do
             if [ "$z" != "$KEEP" ]; then git rm -q -- "$z"; fi
           done
           if git diff --cached --quiet; then echo "Không có zip cũ"; exit 0; fi
