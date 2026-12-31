@@ -72,18 +72,22 @@ jobs:
           cp jl/app/build/outputs/apk/open/debug/*.apk "GStore-$VER.apk"
           gh release create "$TAG" "GStore-$VER.apk" \
             --repo "$GMJ_UPDATE_REPO" \
-            --title "G Store $VER" --notes "Commit $GITHUB_SHA" --latest
+            --title "G Store $VER" --notes "Commit $GITHUB_SHA" --prerelease   # bản thử: quản trị cài thử rồi mới công bố
 
-      # chỉ chạy khi các bước trên thành công, nên build lỗi thì bản cũ vẫn còn
+      # chỉ chạy khi các bước trên thành công, nên build lỗi thì bản cũ vẫn còn.
+      # Giữ bản thử vừa build và bản đã công bố mới nhất (mọi người đang tải bản này).
       - name: Xóa bản cũ
         env:
           GH_TOKEN: ${{ secrets.APK_TOKEN || github.token }}
           TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
         run: |
+          PUBLIC=$(gh release list --repo "$GMJ_UPDATE_REPO" --limit 100 --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | { grep '^apk-' || true; } | sort -t- -k2,2n -k3,3n | tail -n1)
+          echo "Giữ: $TAG (bản thử), ${PUBLIC:-chưa có bản công bố}"
           gh release list --repo "$GMJ_UPDATE_REPO" --limit 100 --json tagName --jq '.[].tagName' |
             while read -r old; do
               case "$old" in
-                "$TAG") ;;
+                "$TAG"|"$PUBLIC") ;;
                 apk-*) gh release delete "$old" --repo "$GMJ_UPDATE_REPO" --yes --cleanup-tag ;;
               esac
             done
