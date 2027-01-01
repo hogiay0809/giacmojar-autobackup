@@ -1,119 +1,85 @@
 name: Build APK
+
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write   # tạo và xóa Release
-  actions: write    # xóa artifact cũ
+  contents: write
+  actions: write
 
-# đẩy liên tiếp thì chỉ build bản mới nhất
 concurrency:
-  group: apk
+  group: build-apk
   cancel-in-progress: true
-env:
-  # nơi đăng APK: biến APK_REPO nếu có, không thì chính repo này
-  GMJ_UPDATE_REPO: ${{ vars.APK_REPO || github.repository }}
 
 jobs:
-  apk:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
-      - name: Lấy mã J2ME-Loader (ghim đúng một bản) và ghép phần G Store
-        run: |
-          git init jl
-          cd jl
-          git remote add origin https://github.com/nikita36078/J2ME-Loader.git
-          git fetch --depth 1 origin 4c6da8438d9226973820b3de902f35efc225d952
-          git checkout FETCH_HEAD
-          git submodule update --init --depth 1
-          cd "$GITHUB_WORKSPACE"
-          # gom mọi bản mã có trong repo (đã giải nén hoặc còn là zip), dùng bản có VERSION cao nhất
-          mkdir -p "$RUNNER_TEMP/gmj"
-          find . \( -name 'GiacMoJAR-android*.zip' -o -name 'GStore-android*.zip' \) -not -path './jl/*' | while read -r z; do
-            unzip -q -o "$z" -d "$RUNNER_TEMP/gmj/$(basename "$z" .zip)"
-          done
-          SRC=$(find . "$RUNNER_TEMP/gmj" -name apply.py -not -path './jl/*' | while read -r f; do
-              v=$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$f")
-              echo "${v:-0} $f"
-            done | sort -V | tail -n1 | cut -d' ' -f2-)
-          DIR=$(dirname "${SRC:-./apply.py}")
-          if [ -z "$SRC" ] || [ ! -f "$DIR/overlay/gmj.keystore" ] || [ ! -f "$DIR/overlay/app/src/main/java/vn/giacmojar/StoreActivity.java" ]; then
-            echo "::error::Repo thiếu apply.py hoặc thư mục overlay/. Các file đang có trong repo:"
-            git ls-files
-            exit 1
-          fi
-          echo "Dùng mã ghép tại: $DIR"
-          python3 "$SRC" jl
-      - name: Cài NDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" > /dev/null
-      - name: Build
-        working-directory: jl
-        run: chmod +x gradlew && ./gradlew :app:assembleOpenDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          name: GStore-apk
-          path: jl/app/build/outputs/apk/open/debug/*.apk
+          gradle-version: "8.10.2"
+
+      - name: Pick the highest Zlauncher zip
+        id: project
+        run: |
+          ZIP="$(ls Zlauncher-v*.zip | sort -V | tail -n 1)"
+          [ -n "$ZIP" ] || { echo "::error::No Zlauncher-v*.zip"; exit 1; }
+          echo "Building from: $ZIP"
+          unzip -q "$ZIP" -d unzipped
+          SETTINGS="$(find unzipped -name 'settings.gradle*' | head -n 1)"
+          V="${ZIP#Zlauncher-v}"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+          echo "version=${V%.zip}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.ZL_KEYSTORE_B64 }}
+          PASS: ${{ secrets.ZL_PASS }}
+        run: |
+          [ -n "$KEY" ] && [ -n "$PASS" ] || { echo "::error::Thieu secret ZL_KEYSTORE_B64 hoac ZL_PASS"; exit 1; }
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/zl.p12"
+          echo "ZL_KEYSTORE=$RUNNER_TEMP/zl.p12" >> "$GITHUB_ENV"
+
+      - name: Build debug APK
+        env:
+          ZL_PASS: ${{ secrets.ZL_PASS }}
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: Zlauncher-v${{ steps.project.outputs.version }}-apk
           if-no-files-found: error
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
 
-      - name: Đăng bản mới lên Releases
+      - name: Delete old APKs
         env:
-          GH_TOKEN: ${{ secrets.APK_TOKEN || github.token }}
-          TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+          NEW_ID: ${{ steps.upload.outputs.artifact-id }}
         run: |
-          VER=$(cat jl/gmj_version.txt)
-          cp jl/app/build/outputs/apk/open/debug/*.apk "GStore-$VER.apk"
-          gh release create "$TAG" "GStore-$VER.apk" \
-            --repo "$GMJ_UPDATE_REPO" \
-            --title "G Store $VER" --notes "Commit $GITHUB_SHA" --prerelease   # bản thử: quản trị cài thử rồi mới công bố
-
-      # chỉ chạy khi các bước trên thành công, nên build lỗi thì bản cũ vẫn còn.
-      # Giữ bản thử vừa build và bản đã công bố mới nhất (mọi người đang tải bản này).
-      - name: Xóa bản cũ
-        env:
-          GH_TOKEN: ${{ secrets.APK_TOKEN || github.token }}
-          TAG: apk-${{ github.run_number }}-${{ github.run_attempt }}
-        run: |
-          PUBLIC=$(gh release list --repo "$GMJ_UPDATE_REPO" --limit 100 --exclude-drafts --exclude-pre-releases \
-            --json tagName --jq '.[].tagName' | { grep '^apk-' || true; } | sort -t- -k2,2n -k3,3n | tail -n1)
-          echo "Giữ: $TAG (bản thử), ${PUBLIC:-chưa có bản công bố}"
-          gh release list --repo "$GMJ_UPDATE_REPO" --limit 100 --json tagName --jq '.[].tagName' |
-            while read -r old; do
-              case "$old" in
-                "$TAG"|"$PUBLIC") ;;
-                apk-*) gh release delete "$old" --repo "$GMJ_UPDATE_REPO" --yes --cleanup-tag ;;
-              esac
-            done
-          export GH_TOKEN="${{ github.token }}"   # artifact nằm ở repo này
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
-            --jq ".artifacts[] | select((.name == \"GiacMoJAR-apk\" or .name == \"GStore-apk\") and .workflow_run.id != $GITHUB_RUN_ID) | .id" |
-            while read -r id; do
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-            done
-          # xóa các lượt chạy cũ đã kết thúc (cả lượt lỗi, lượt bị hủy), giữ lượt này
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?status=completed&per_page=100" \
-            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id" |
-            while read -r id; do
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" || echo "Bỏ qua lượt $id"
-            done
-
-      # chỉ giữ file zip có số cao nhất trong repo, các zip cũ hơn thì xóa
-      - name: Xóa zip mã nguồn cũ
-        run: |
-          # so theo số phiên bản, không theo tên đầu file (GiacMoJAR- hay GStore-)
-          list() { git ls-files 'GiacMoJAR-android-v*.zip' 'GStore-android-v*.zip'; }
-          KEEP=$(list | sed 's/.*-android-v\([0-9_.]*\)\.zip$/\1 &/' | sort -V | tail -n1 | cut -d' ' -f2-)
-          list | while read -r z; do
-            if [ "$z" != "$KEEP" ]; then git rm -q -- "$z"; fi
+          IDS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.name | startswith(\"Zlauncher\")) | select(.id < $NEW_ID) | .id")"
+          for id in $IDS; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
           done
-          if git diff --cached --quiet; then echo "Không có zip cũ"; exit 0; fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "Xóa zip cũ, giữ $KEEP"
-          git pull -q --rebase && git push -q
+
+      - name: Delete old zip files
+        env:
+          KEEP: ${{ steps.project.outputs.zip }}
+        run: |
+          for z in Zlauncher*.zip; do
+            [ "$z" = "$KEEP" ] || git rm -q --ignore-unmatch -- "$z"
+          done
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Delete old zip files, keep $KEEP"
+          git push
